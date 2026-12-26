@@ -112,7 +112,7 @@ func BuildPlan(g *Graph, targets map[string]bool, returnBranch string) *State {
 func runOp(o *Op, persistBeforeRebase func() error) (conflicted bool, err error) {
 	newBase, err := gitx.RevParse(o.Parent)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("parent %s of %s no longer exists", o.Parent, o.Branch)
 	}
 	if newBase == o.OldBase {
 		// Parent hasn't moved relative to the stored base: nothing to replay.
@@ -125,6 +125,9 @@ func runOp(o *Op, persistBeforeRebase func() error) (conflicted bool, err error)
 			return false, err
 		}
 	}
+	if wt, ok := gitx.WorktreeOf(o.Branch); ok {
+		return false, rebaseInWorktree(wt, o)
+	}
 	if rerr := gitx.RunIO("rebase", "--onto", newBase, o.OldBase, o.Branch); rerr != nil {
 		if RebaseInProgress() {
 			return true, nil
@@ -132,6 +135,20 @@ func runOp(o *Op, persistBeforeRebase func() error) (conflicted bool, err error)
 		return false, fmt.Errorf("failed to restack %s: %v", o.Branch, rerr)
 	}
 	return false, finalize(o.Branch, newBase)
+}
+
+// rebaseInWorktree replays a branch inside the worktree that has it checked
+// out, since git refuses to check a branch out twice. A conflict there is
+// aborted, so a restack never leaves another worktree mid-rebase.
+func rebaseInWorktree(wt string, o *Op) error {
+	if !gitx.IsCleanIn(wt) {
+		return fmt.Errorf("%s is checked out at %s with uncommitted changes", o.Branch, wt)
+	}
+	if _, err := gitx.RunIn(wt, "rebase", "--onto", o.NewBase, o.OldBase); err != nil {
+		_, _ = gitx.RunIn(wt, "rebase", "--abort")
+		return fmt.Errorf("%s conflicted in its worktree %s. Run 'st restack' there", o.Branch, wt)
+	}
+	return finalize(o.Branch, o.NewBase)
 }
 
 // ExecuteRestack runs the plan, persisting progress before each risky step so a
@@ -144,6 +161,12 @@ func ExecuteRestack(s *State) error {
 		o := &s.Ops[0]
 		conflicted, err := runOp(o, func() error { return saveState(s) })
 		if err != nil {
+			// Only a conflict is resumable, so drop the plan rather than leave
+			// a paused restack that 'st continue' cannot finish.
+			_ = clearState()
+			if s.Return != "" {
+				_, _ = gitx.Run("checkout", s.Return)
+			}
 			return err
 		}
 		if conflicted {
@@ -216,37 +239,42 @@ func ContinueRestack() error {
 }
 
 // StackFailure records a stack that sync skipped because restacking one of its
-// branches hit a conflict. The branch's rebase was aborted; the stack was left
-// untouched for the user to resolve later.
+// branches failed. Any rebase was aborted, and the stack keeps the progress it
+// made before Branch for the user to resolve later.
 type StackFailure struct {
 	Base   string // the stack's base branch (its topmost tracked ancestor)
-	Branch string // the branch whose rebase conflicted
+	Branch string // the branch whose restack failed
+	Reason string
 }
 
 // RestackStacksIsolated restacks each stack independently for `st sync`. Stacks
 // are processed in order; within a stack, ops run in topological order. If a
-// branch conflicts, its rebase is aborted, the stack is recorded as failed, and
-// processing continues with the next stack. Branches that restacked cleanly
-// before the conflict keep their progress. It never leaves a paused rebase or
-// persisted restack state. A non-conflict replay error propagates immediately.
-func RestackStacksIsolated(stacks []Stack) ([]StackFailure, error) {
+// branch fails for any reason, its rebase is aborted, the stack is recorded as
+// failed, and processing continues with the next stack. Branches that
+// restacked cleanly before the failure keep their progress. It never leaves a
+// paused rebase or persisted restack state.
+func RestackStacksIsolated(stacks []Stack) []StackFailure {
 	var failures []StackFailure
 	for _, st := range stacks {
 		for i := range st.Ops {
 			conflicted, err := runOp(&st.Ops[i], nil)
-			if err != nil {
-				return failures, err
+			if err == nil && !conflicted {
+				continue
 			}
-			if conflicted {
+			reason := "conflict"
+			if err != nil {
+				reason = err.Error()
+			}
+			if RebaseInProgress() {
 				if aerr := gitx.RunIO("rebase", "--abort"); aerr != nil {
 					fmt.Printf("Note: could not abort rebase for %s: %v\n", st.Ops[i].Branch, aerr)
 				}
-				failures = append(failures, StackFailure{Base: st.Base, Branch: st.Ops[i].Branch})
-				break
 			}
+			failures = append(failures, StackFailure{Base: st.Base, Branch: st.Ops[i].Branch, Reason: reason})
+			break
 		}
 	}
-	return failures, nil
+	return failures
 }
 
 // AbortRestack cancels an in-progress restack and returns to the start branch.

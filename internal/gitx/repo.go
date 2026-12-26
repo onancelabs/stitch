@@ -56,3 +56,9 @@ func SetTrunk(name string) error {
 	_, err := Run("config", "stitch.trunk", name)
 	return err
 }
+
+// ConfigBool reads a boolean git config key. Unset or invalid reads as false.
+func ConfigBool(key string) bool {
+	v, err := Run("config", "--type=bool", "--get", key)
+	return err == nil && v == "true"
+}

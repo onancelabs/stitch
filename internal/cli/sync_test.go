@@ -25,8 +25,12 @@ func TestSyncCleansUpMergedBranch(t *testing.T) {
 	runSt(t, "submit", "--no-open") // assigns PRs 101 (b1), 102 (b2)
 
 	fk.states[101] = "merged" // pretend b1's PR got squash-merged
-	mustGit(t, "checkout", "main")
+	mustGit(t, "checkout", "b1")
 	runSt(t, "sync", "--no-fetch")
+
+	if cur, _ := gitx.CurrentBranch(); cur != "b2" {
+		t.Errorf("standing on merged b1, sync should move to its child b2, got %q", cur)
+	}
 
 	if gitx.BranchExists("b1") {
 		t.Error("merged branch b1 should be deleted")
@@ -104,7 +108,7 @@ func TestSyncIsolatesOtherStackConflict(t *testing.T) {
 	// Current stack = a (clean). The b stack must skip-and-report, not block.
 	mustGit(t, "checkout", "a1")
 	var syncErr error
-	out := captureStdout(t, func() { syncErr = execStitch("sync", "--no-fetch") })
+	out := captureStdout(t, func() { syncErr = execStitch("sync", "--no-fetch", "--all") })
 
 	if syncErr != nil {
 		t.Fatalf("sync should succeed (exit 0) when only OTHER stacks conflict, got %v", syncErr)
@@ -160,7 +164,7 @@ func TestSyncCurrentStackConflictPauses(t *testing.T) {
 	// Current stack = b1 (conflicts). It must pause; e1 must skip-and-report.
 	mustGit(t, "checkout", "b1")
 	var syncErr error
-	out := captureStdout(t, func() { syncErr = execStitch("sync", "--no-fetch") })
+	out := captureStdout(t, func() { syncErr = execStitch("sync", "--no-fetch", "--all") })
 	if syncErr == nil {
 		t.Fatal("sync should return an error (paused) when the CURRENT stack conflicts")
 	}
@@ -203,12 +207,12 @@ func TestSyncCurrentStackConflictPauses(t *testing.T) {
 	}
 }
 
-func TestSyncOnTrunkReportsAllConflicts(t *testing.T) {
+func TestSyncAllOnTrunkReportsAllConflicts(t *testing.T) {
 	setupRepo(t)
 	buildConflictingStacks(t) // leaves HEAD on main
 
 	var syncErr error
-	out := captureStdout(t, func() { syncErr = execStitch("sync", "--no-fetch") })
+	out := captureStdout(t, func() { syncErr = execStitch("sync", "--no-fetch", "--all") })
 	if syncErr != nil {
 		t.Fatalf("sync on trunk should exit 0 even with a conflicting stack, got %v", syncErr)
 	}
@@ -244,7 +248,7 @@ func TestSyncSkippedStackKeepsPartialProgress(t *testing.T) {
 
 	// On trunk → the whole c stack is an "other" stack and skips on c2.
 	var syncErr error
-	out := captureStdout(t, func() { syncErr = execStitch("sync", "--no-fetch") })
+	out := captureStdout(t, func() { syncErr = execStitch("sync", "--no-fetch", "--all") })
 	if syncErr != nil {
 		t.Fatalf("sync should exit 0, got %v", syncErr)
 	}
@@ -260,5 +264,24 @@ func TestSyncSkippedStackKeepsPartialProgress(t *testing.T) {
 	}
 	if !strings.Contains(out, "c2") {
 		t.Errorf("report should name the conflict branch c2, got:\n%s", out)
+	}
+}
+
+func TestSyncLeavesOtherStacksAloneByDefault(t *testing.T) {
+	setupRepo(t)
+	buildConflictingStacks(t)
+	mustGit(t, "checkout", "a1")
+
+	out := captureStdout(t, func() { runSt(t, "sync", "--no-fetch") })
+
+	g, _ := stack.BuildGraph()
+	if g.NeedsRestack("a1") {
+		t.Error("current stack a1 should be restacked")
+	}
+	if !g.NeedsRestack("b1") {
+		t.Error("other stack b1 should be left alone without --all")
+	}
+	if !strings.Contains(out, "1 other stack(s) need restacking") {
+		t.Errorf("sync should count the other stale stack, got:\n%s", out)
 	}
 }

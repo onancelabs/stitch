@@ -12,21 +12,22 @@ type ensureCall struct {
 	knownPR                   int
 }
 
-type retitleCall struct {
-	num   int
-	title string
+type editCall struct {
+	num  int
+	edit forge.PREdit
 }
 
 // fakeForge records calls and assigns PR numbers 101, 102, ...
 type fakeForge struct {
 	ensures       []ensureCall
-	retitles      []retitleCall
+	edits         []editCall
 	comments      map[int]string // PR num -> last rendered comment body
 	commentID     map[int]int64  // PR num -> assigned comment ID
 	commentCreate map[int]int    // PR num -> number of creates (should stay 1)
 	stripped      []int          // PR nums StripStackBody was called on
 	states        map[int]string // PR number -> state served by PRState
 	byHead        map[string]int
+	bases         map[int]string // PR number -> base it has on the host
 	nextPR        int
 	nextComment   int64
 }
@@ -38,13 +39,15 @@ func newFakeForge() *fakeForge {
 		commentCreate: map[int]int{},
 		states:        map[int]string{},
 		byHead:        map[string]int{},
+		bases:         map[int]string{},
 		nextPR:        100,
 	}
 }
 
-func (f *fakeForge) EnsurePR(branch, base, title, body string, draft bool, knownPR int) (int, string, string, error) {
+func (f *fakeForge) EnsurePR(branch, base, title, body string, draft bool, knownPR int) (forge.PRInfo, error) {
 	f.ensures = append(f.ensures, ensureCall{branch, base, title, body, draft, knownPR})
 	num := knownPR
+	created := false
 	if num == 0 {
 		if n, ok := f.byHead[branch]; ok {
 			num = n
@@ -52,6 +55,8 @@ func (f *fakeForge) EnsurePR(branch, base, title, body string, draft bool, known
 			f.nextPR++
 			num = f.nextPR
 			f.byHead[branch] = num
+			f.bases[num] = base
+			created = true
 		}
 	}
 	state := "open"
@@ -61,12 +66,26 @@ func (f *fakeForge) EnsurePR(branch, base, title, body string, draft bool, known
 	if s, ok := f.states[num]; ok {
 		state = s
 	}
-	return num, fmt.Sprintf("https://example.test/pr/%d", num), state, nil
+	if _, ok := f.bases[num]; !ok {
+		f.bases[num] = base
+	}
+	return forge.PRInfo{Num: num, URL: fmt.Sprintf("https://example.test/pr/%d", num), State: state, Base: f.bases[num], Created: created}, nil
 }
 
-func (f *fakeForge) SetPRTitle(num int, title string) error {
-	f.retitles = append(f.retitles, retitleCall{num, title})
+func (f *fakeForge) EditPR(num int, edit forge.PREdit) error {
+	f.edits = append(f.edits, editCall{num, edit})
+	if edit.Base != "" {
+		f.bases[num] = edit.Base
+	}
 	return nil
+}
+
+func (f *fakeForge) FindOpenPR(branch string) (int, string, error) {
+	num, ok := f.byHead[branch]
+	if !ok {
+		return 0, "", nil
+	}
+	return num, f.bases[num], nil
 }
 
 func (f *fakeForge) UpsertStackComment(num int, knownID int64, body string) (int64, error) {

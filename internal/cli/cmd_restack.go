@@ -55,11 +55,28 @@ func newRestackCmd() *cobra.Command {
 				fmt.Println("Nothing to restack.")
 				return nil
 			}
+			warnIfBasesBehindOrigin(g, targets)
 			return stack.ExecuteRestack(stack.BuildPlan(g, targets, cur))
 		},
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "restack every tracked branch, not just the current stack")
 	return cmd
+}
+
+// warnIfBasesBehindOrigin flags a stack base that is behind its remote, since
+// restack only uses local branches and would build on the stale tip.
+func warnIfBasesBehindOrigin(g *stack.Graph, targets map[string]bool) {
+	warned := map[string]bool{}
+	for b := range targets {
+		base := g.Meta[g.StackBase(b)].Parent
+		if warned[base] || !gitx.RemoteBranchExists(base) {
+			continue
+		}
+		warned[base] = true
+		if _, behind, err := gitx.AheadBehind("origin/"+base, base); err == nil && behind > 0 {
+			fmt.Printf("Note: %s is %d commit(s) behind origin/%s. Run 'st sync' to restack onto the latest.\n", base, behind, base)
+		}
+	}
 }
 
 func newContinueCmd() *cobra.Command {

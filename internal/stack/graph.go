@@ -32,12 +32,8 @@ func BuildGraph() (*Graph, error) {
 		}
 		g.Meta[b] = m
 	}
-	// Drop orphaned metadata whose underlying git branch no longer exists, so a
-	// branch deleted with plain git doesn't wedge every command.
-	for b := range g.Meta {
-		if !gitx.BranchExists(b) {
-			delete(g.Meta, b)
-		}
+	if err := g.dropDeletedBranches(); err != nil {
+		return nil, err
 	}
 	for b, m := range g.Meta {
 		g.Children[m.Parent] = append(g.Children[m.Parent], b)
@@ -53,21 +49,50 @@ func BuildGraph() (*Graph, error) {
 	return g, nil
 }
 
+// dropDeletedBranches forgets tracked branches deleted with plain git and hands
+// their children to the nearest surviving ancestor. A child keeps its recorded
+// parentRev, which is still the right old base for its next restack.
+func (g *Graph) dropDeletedBranches() error {
+	gone := map[string]bool{}
+	for b := range g.Meta {
+		if !gitx.BranchExists(b) {
+			gone[b] = true
+		}
+	}
+	if len(gone) == 0 {
+		return nil
+	}
+
+	for b, m := range g.Meta {
+		if gone[b] {
+			continue
+		}
+		p := m.Parent
+		for seen := map[string]bool{}; gone[p] && !seen[p]; p = g.Meta[p].Parent {
+			seen[p] = true
+		}
+		if p != m.Parent {
+			m.Parent = p
+			if err := WriteMeta(b, m); err != nil {
+				return err
+			}
+		}
+	}
+
+	for b := range gone {
+		delete(g.Meta, b)
+		if err := DeleteMeta(b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // topo returns tracked branches in an order where every parent precedes its
 // children, and reports cycles. Roots are trunk plus any parent that is not
 // itself a tracked branch (so stacks rooted off a non-trunk branch still work).
 func (g *Graph) topo() ([]string, error) {
-	rootset := map[string]bool{g.Trunk: true}
-	for _, m := range g.Meta {
-		if _, ok := g.Meta[m.Parent]; !ok {
-			rootset[m.Parent] = true
-		}
-	}
-	var roots []string
-	for r := range rootset {
-		roots = append(roots, r)
-	}
-	sort.Strings(roots)
+	roots := g.Roots()
 
 	visited := map[string]bool{}
 	var order []string
@@ -90,6 +115,21 @@ func (g *Graph) topo() ([]string, error) {
 		}
 	}
 	return order, nil
+}
+
+// Roots returns the branches stacks are based on: trunk first, then any
+// untracked branch that a tracked branch names as its parent.
+func (g *Graph) Roots() []string {
+	var others []string
+	seen := map[string]bool{g.Trunk: true}
+	for _, m := range g.Meta {
+		if _, tracked := g.Meta[m.Parent]; !tracked && !seen[m.Parent] {
+			seen[m.Parent] = true
+			others = append(others, m.Parent)
+		}
+	}
+	sort.Strings(others)
+	return append([]string{g.Trunk}, others...)
 }
 
 // Ancestors returns branch plus its tracked ancestors, nearest first, stopping

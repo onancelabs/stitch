@@ -19,6 +19,10 @@ type BranchMeta struct {
 	PR           int    `json:"pr,omitempty"`
 	PRState      string `json:"prState,omitempty"`      // last seen PR state: draft|open|closed|merged
 	StackComment int64  `json:"stackComment,omitempty"` // id of the managed stack comment
+	// Title and Body hold a description from 'st describe' that the next
+	// submit applies to the PR once, then clears.
+	Title string `json:"title,omitempty"`
+	Body  string `json:"body,omitempty"`
 }
 
 func metaRef(branch string) string { return "refs/stitch/" + branch }

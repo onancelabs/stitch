@@ -70,18 +70,36 @@ func New(remoteURL, token string) (Forge, error) {
 
 var _ Forge = (*Client)(nil)
 
-// EnsurePR finds an open PR for branch (preferring a known PR number), creating
-// one with base=base if none exists, or updating its base if it drifted. It
-// returns the PR number, HTML URL, and current state. body applies only when
-// the PR is created.
-func (c *Client) EnsurePR(branch, base, title, body string, draft bool, knownPR int) (int, string, string, error) {
+// EnsurePR finds an open PR for branch (preferring a known PR number), or
+// creates one with base=base. An existing PR is returned unchanged, and body
+// applies only when the PR is created.
+func (c *Client) EnsurePR(branch, base, title, body string, draft bool, knownPR int) (PRInfo, error) {
 	return ensurePR(c.gh, c.Owner, c.Repo, branch, base, title, body, draft, knownPR)
 }
 
-// SetPRTitle replaces the PR's title.
-func (c *Client) SetPRTitle(num int, title string) error {
-	_, _, err := c.gh.PullRequests.Edit(context.Background(), c.Owner, c.Repo, num, &github.PullRequest{Title: sp(title)})
+// EditPR applies the non-empty fields of edit to the PR.
+func (c *Client) EditPR(num int, edit PREdit) error {
+	var p github.PullRequest
+	if edit.Title != "" {
+		p.Title = sp(edit.Title)
+	}
+	if edit.Body != "" {
+		p.Body = sp(edit.Body)
+	}
+	if edit.Base != "" {
+		p.Base = &github.PullRequestBranch{Ref: sp(edit.Base)}
+	}
+	_, _, err := c.gh.PullRequests.Edit(context.Background(), c.Owner, c.Repo, num, &p)
 	return err
+}
+
+// FindOpenPR returns the open PR whose head is branch, and its base.
+func (c *Client) FindOpenPR(branch string) (int, string, error) {
+	pr, err := findOpenPR(c.gh, c.Owner, c.Repo, branch)
+	if err != nil || pr == nil {
+		return 0, "", err
+	}
+	return pr.GetNumber(), pr.GetBase().GetRef(), nil
 }
 
 // UpsertStackComment creates or edits the stitch-managed stack comment.
@@ -153,7 +171,7 @@ func prStateOf(p *github.PullRequest) string {
 	}
 }
 
-func ensurePR(client ghClient, owner, repo, branch, base, title, body string, draft bool, knownPR int) (int, string, string, error) {
+func ensurePR(client ghClient, owner, repo, branch, base, title, body string, draft bool, knownPR int) (PRInfo, error) {
 	ctx := context.Background()
 	var pr *github.PullRequest
 	if knownPR != 0 {
@@ -162,16 +180,11 @@ func ensurePR(client ghClient, owner, repo, branch, base, title, body string, dr
 		}
 	}
 	if pr == nil {
-		prs, _, err := client.PullRequests.List(ctx, owner, repo, &github.PullRequestListOptions{
-			Head:  owner + ":" + branch,
-			State: "open",
-		})
+		found, err := findOpenPR(client, owner, repo, branch)
 		if err != nil {
-			return 0, "", "", err
+			return PRInfo{}, err
 		}
-		if len(prs) > 0 {
-			pr = prs[0]
-		}
+		pr = found
 	}
 	if pr == nil {
 		created, _, err := client.PullRequests.Create(ctx, owner, repo, &github.NewPullRequest{
@@ -182,18 +195,22 @@ func ensurePR(client ghClient, owner, repo, branch, base, title, body string, dr
 			Draft: bp(draft),
 		})
 		if err != nil {
-			return 0, "", "", err
+			return PRInfo{}, err
 		}
-		return created.GetNumber(), created.GetHTMLURL(), prStateOf(created), nil
+		return PRInfo{Num: created.GetNumber(), URL: created.GetHTMLURL(), State: prStateOf(created), Base: base, Created: true}, nil
 	}
-	if pr.GetBase().GetRef() != base {
-		if _, _, err := client.PullRequests.Edit(ctx, owner, repo, pr.GetNumber(), &github.PullRequest{
-			Base: &github.PullRequestBranch{Ref: sp(base)},
-		}); err != nil {
-			return 0, "", "", err
-		}
+	return PRInfo{Num: pr.GetNumber(), URL: pr.GetHTMLURL(), State: prStateOf(pr), Base: pr.GetBase().GetRef()}, nil
+}
+
+func findOpenPR(client ghClient, owner, repo, branch string) (*github.PullRequest, error) {
+	prs, _, err := client.PullRequests.List(context.Background(), owner, repo, &github.PullRequestListOptions{
+		Head:  owner + ":" + branch,
+		State: "open",
+	})
+	if err != nil || len(prs) == 0 {
+		return nil, err
 	}
-	return pr.GetNumber(), pr.GetHTMLURL(), prStateOf(pr), nil
+	return prs[0], nil
 }
 
 const (

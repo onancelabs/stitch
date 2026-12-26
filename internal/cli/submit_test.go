@@ -143,12 +143,12 @@ func TestSubmitTitleFlag(t *testing.T) {
 	if fk.ensures[0].title != "c1" || fk.ensures[1].title != "Custom title" {
 		t.Errorf("--title should hit only the current branch's PR: %+v", fk.ensures)
 	}
-	if len(fk.retitles) != 0 {
-		t.Errorf("fresh creation should not retitle, got %+v", fk.retitles)
+	if len(fk.edits) != 0 {
+		t.Errorf("fresh creation should not retitle, got %+v", fk.edits)
 	}
 
 	runSt(t, "submit", "--no-open", "--title", "Renamed")
-	if len(fk.retitles) != 1 || fk.retitles[0].num != 102 || fk.retitles[0].title != "Renamed" {
-		t.Errorf("resubmit with --title should retitle the current PR: %+v", fk.retitles)
+	if len(fk.edits) != 1 || fk.edits[0].num != 102 || fk.edits[0].edit.Title != "Renamed" {
+		t.Errorf("resubmit with --title should retitle the current PR: %+v", fk.edits)
 	}
 }

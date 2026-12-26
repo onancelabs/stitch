@@ -37,6 +37,8 @@ func NewRootCmd(version string) *cobra.Command {
 		newLogCmd(),
 		newSyncCmd(),
 		newSubmitCmd(),
+		newDescribeCmd(),
+		newSplitCmd(),
 		newAuthCmd(),
 	)
 	return root

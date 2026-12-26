@@ -6,8 +6,10 @@ package gitx
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -95,10 +97,14 @@ func HasStaged() bool {
 }
 
 // FirstCommit returns the subject and body of the oldest commit on branch
-// that is not on parent — the commit that started the change. Both are empty
-// when the branch has no commits of its own.
-func FirstCommit(parent, branch string) (subject, body string) {
-	shas, err := Run("rev-list", "--reverse", parent+".."+branch)
+// that is not on any of the excluded refs — the commit that started the change.
+// Both are empty when the branch has no commits of its own.
+func FirstCommit(branch string, exclude ...string) (subject, body string) {
+	args := []string{"rev-list", "--reverse", branch}
+	for _, e := range exclude {
+		args = append(args, "^"+e)
+	}
+	shas, err := Run(append(args, "--")...)
 	if err != nil || shas == "" {
 		return "", ""
 	}
@@ -126,4 +132,82 @@ func AheadBehind(upstream, branch string) (ahead, behind int, err error) {
 		return 0, 0, fmt.Errorf("unexpected rev-list output %q", out)
 	}
 	return ahead, behind, nil
+}
+
+// RunIn runs git inside dir (git -C dir ...) and returns trimmed stdout.
+func RunIn(dir string, args ...string) (string, error) {
+	return Run(append([]string{"-C", dir}, args...)...)
+}
+
+// RunIOCapture runs git inheriting stdout while teeing stderr, so callers can
+// both show git's progress and inspect why it failed. env adds variables.
+func RunIOCapture(env []string, args ...string) (stderr string, err error) {
+	cmd := exec.Command("git", args...)
+	var errb bytes.Buffer
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = io.MultiWriter(os.Stderr, &errb)
+	cmd.Env = append(os.Environ(), env...)
+	err = cmd.Run()
+	return errb.String(), err
+}
+
+// WorktreeOf returns the path of another worktree that has branch checked out.
+// ok is false when the branch is checked out nowhere, or only here.
+func WorktreeOf(branch string) (path string, ok bool) {
+	out, err := Run("worktree", "list", "--porcelain")
+	if err != nil {
+		return "", false
+	}
+	here, _ := Run("rev-parse", "--show-toplevel")
+	for _, block := range strings.Split(out, "\n\n") {
+		var wt, head string
+		for _, line := range strings.Split(block, "\n") {
+			if p, found := strings.CutPrefix(line, "worktree "); found {
+				wt = p
+			}
+			if b, found := strings.CutPrefix(line, "branch "); found {
+				head = b
+			}
+		}
+		if head == "refs/heads/"+branch && !samePath(wt, here) {
+			return wt, true
+		}
+	}
+	return "", false
+}
+
+func samePath(a, b string) bool {
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	if errA != nil || errB != nil {
+		return a == b
+	}
+	return ra == rb
+}
+
+// IsCleanIn reports whether the worktree at dir has no uncommitted changes and
+// no rebase, merge, cherry-pick or revert paused in it.
+func IsCleanIn(dir string) bool {
+	out, err := RunIn(dir, "status", "--porcelain")
+	if err != nil || out != "" {
+		return false
+	}
+	for _, marker := range []string{"rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"} {
+		p, err := RunIn(dir, "rev-parse", "--git-path", marker)
+		if err != nil {
+			return false
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(dir, p)
+		}
+		if _, err := os.Stat(p); err == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// RemoteBranchExists reports whether origin/<branch> is known locally.
+func RemoteBranchExists(branch string) bool {
+	return OK("show-ref", "--verify", "--quiet", "refs/remotes/origin/"+branch)
 }

@@ -13,11 +13,11 @@ import (
 )
 
 func newLogCmd() *cobra.Command {
-	var remote bool
+	var remote, all bool
 	cmd := &cobra.Command{
 		Use:     "log",
 		Aliases: []string{"ls"},
-		Short:   "Show the stack as a tree (top of stack first)",
+		Short:   "Show the current stack as a tree (top of stack first), or every stack with --all",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := gitx.RequireRepo(); err != nil {
@@ -33,11 +33,12 @@ func newLogCmd() *cobra.Command {
 				return err
 			}
 			cur, _ := gitx.CurrentBranch()
-			printStack(cmd.OutOrStdout(), g, cur)
+			printStack(cmd.OutOrStdout(), g, cur, all)
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&remote, "remote", false, "fetch origin and refresh PR states from the code host")
+	cmd.Flags().BoolVar(&all, "all", false, "show every tracked stack, not just the current one")
 	return cmd
 }
 
@@ -83,14 +84,23 @@ func refreshPRStates(w io.Writer) error {
 	return nil
 }
 
-func printStack(w io.Writer, g *stack.Graph, cur string) {
+// printStack prints the current stack, or every stack when all is set or the
+// current branch isn't tracked (on trunk, say).
+func printStack(w io.Writer, g *stack.Graph, cur string, all bool) {
+	shown := currentStackSet(g, cur)
+	if all {
+		shown = nil
+	}
+
 	var lines []string
 	var rec func(node string, depth int)
 	rec = func(node string, depth int) {
 		kids := g.Children[node]
 		// Print children (higher in the stack) above their parent.
 		for i := len(kids) - 1; i >= 0; i-- {
-			rec(kids[i], depth+1)
+			if shown == nil || shown[kids[i]] {
+				rec(kids[i], depth+1)
+			}
 		}
 		marker := "○"
 		if node == cur {
@@ -119,14 +129,9 @@ func printStack(w io.Writer, g *stack.Graph, cur string) {
 		lines = append(lines, fmt.Sprintf("%s%s %s%s", strings.Repeat("  ", depth), marker, label, extra))
 	}
 
-	// Roots: trunk plus any external (non-tracked) parent referenced by a stack.
-	roots := []string{g.Trunk}
-	seen := map[string]bool{g.Trunk: true}
-	for _, m := range g.Meta {
-		if _, ok := g.Meta[m.Parent]; !ok && !seen[m.Parent] {
-			roots = append(roots, m.Parent)
-			seen[m.Parent] = true
-		}
+	roots := g.Roots()
+	if shown != nil {
+		roots = []string{g.Meta[g.StackBase(cur)].Parent}
 	}
 	for _, r := range roots {
 		rec(r, 0)
@@ -134,6 +139,22 @@ func printStack(w io.Writer, g *stack.Graph, cur string) {
 	for _, l := range lines {
 		fmt.Fprintln(w, l)
 	}
+}
+
+// currentStackSet returns cur's ancestors and descendants, or nil when cur is
+// not tracked.
+func currentStackSet(g *stack.Graph, cur string) map[string]bool {
+	if _, tracked := g.Meta[cur]; !tracked {
+		return nil
+	}
+	set := map[string]bool{}
+	for _, b := range g.Ancestors(cur) {
+		set[b] = true
+	}
+	for _, b := range g.Descendants(cur) {
+		set[b] = true
+	}
+	return set
 }
 
 // remoteSync renders "↑n ↓m" vs origin/<branch> (empty when in sync or the
