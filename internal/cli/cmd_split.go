@@ -22,19 +22,27 @@ func newSplitCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "split <branch> --layer <name>=<paths> [--layer ...]",
 		Short: "Split a large branch into a stack of branches by path",
-		Long: `Build a stack from one large branch. Each --layer becomes a branch, stacked
-in the order given, holding the source branch's changes under its paths
-(space-separated git pathspecs). Use '.' in the last layer for everything left.
+		Long: `Build a stack from one large branch, to split a PR that is too big to review.
+Each --layer becomes a tracked branch, stacked in the order given, that holds
+the source branch's changes under its paths (space-separated git pathspecs).
+A layer takes only the changes no earlier layer took. Use '.' in the last
+layer for everything left.
 
-  st split feat/big \
+The stack starts from where the source branch forked from its parent: -p, or
+the source's tracked parent, or trunk. Each layer gets one commit whose
+message is its branch name. Reword it with 'st modify -m'. When split
+finishes, you are on the top layer, and split compares it with the source and
+lists any difference. Whether each layer builds on its own is up to you.
+
+The source branch is never changed. If a layer fails, for example because it
+matches no changes, split removes the branches it made and returns you to
+where you started. split refuses to run with uncommitted changes or when a
+layer's branch already exists. It never touches the remote. Run 'st submit'
+to open the PRs.`,
+		Example: `  st split feat/big \
     --layer 'feat/big-model=src/model test/model' \
     --layer 'feat/big-api=src/api' \
-    --layer 'feat/big-rest=.'
-
-The stack starts from where the source branch forked from its parent (-p,
-default: its tracked parent or trunk). The source branch is never changed.
-Afterwards the top of the stack is compared with the source, and any
-difference is reported. Whether each layer builds on its own is up to you.`,
+    --layer 'feat/big-rest=.'`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			source := args[0]
@@ -81,7 +89,7 @@ func checkSplitPreconditions(source string, layers []splitLayer) error {
 		return err
 	}
 	if clean, err := gitx.IsClean(); err != nil || !clean {
-		return fmt.Errorf("working tree is dirty, so commit or stash your changes first")
+		return fmt.Errorf("working tree is dirty. Commit or stash your changes first")
 	}
 	if err := gitx.ValidBranchName(source); err != nil {
 		return err

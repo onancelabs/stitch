@@ -15,13 +15,23 @@ func newCreateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "create <branch>",
 		Aliases: []string{"c"},
-		Short:   "Create a new branch stacked on the current one",
-		Long: `Create a new branch stacked on the current one.
+		Short:   "Create a branch stacked on the current one and commit to it",
+		Long: `Create a branch on top of the current branch, record the current branch as
+its parent, and commit the staged changes to it. Build a stack by repeating
+this: change files, run 'st create', change more files, run 'st create'.
 
-Any uncommitted changes you're carrying come along to the new branch, exactly
-as with plain 'git checkout -b'; staged changes are then committed to it
-(-a stages everything first). With nothing staged, the branch is created with
-no commit yet.`,
+Any uncommitted changes come along to the new branch, as with
+'git checkout -b'. -a stages every change first. Without -m, git opens your
+editor for the message. If the commit fails or you abort it, create deletes
+the new branch and returns you to the parent. With nothing staged, create
+makes the branch with no commit, and 'st modify -c' adds the first one later.
+
+The branch name can come before or after the flags. To stack a branch you
+already made with git, use 'st track' instead. create never touches the
+remote. Run 'st submit' to push the stack.`,
+		Example: `  st create add-model -a -m "Add model"
+  st create -am "Add API on top of model" add-api
+  git add src/ui && st create add-ui -m "Add UI"`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
@@ -62,7 +72,7 @@ no commit yet.`,
 					return fmt.Errorf("commit failed: %v", err)
 				}
 			} else {
-				fmt.Printf("No staged changes; created %q with no commit yet.\n", name)
+				fmt.Printf("No staged changes, so %q has no commit yet.\n", name)
 			}
 			if err := stack.WriteMeta(name, &stack.BranchMeta{Parent: parent, ParentRev: parentRev}); err != nil {
 				return err
@@ -71,7 +81,7 @@ no commit yet.`,
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&msg, "message", "m", "", "commit message")
-	cmd.Flags().BoolVarP(&all, "all", "a", false, "stage all changes before committing")
+	cmd.Flags().StringVarP(&msg, "message", "m", "", "commit message (without it, git opens your editor)")
+	cmd.Flags().BoolVarP(&all, "all", "a", false, "stage every change before committing")
 	return cmd
 }

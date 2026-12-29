@@ -18,7 +18,12 @@ func newDownCmd() *cobra.Command {
 		Use:     "down",
 		Aliases: []string{"d"},
 		Short:   "Check out the parent branch (toward trunk)",
-		Args:    cobra.NoArgs,
+		Long: `Check out the current branch's parent, one step toward trunk. On trunk, down
+prints a note and stays where it is. The current branch must be tracked.
+down only checks out a branch. It never changes one.`,
+		Example: `  st down
+  st down && st modify -am "Fix the model"   # step down and amend that branch`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := gitx.RequireRepo(); err != nil {
 				return err
@@ -36,7 +41,7 @@ func newDownCmd() *cobra.Command {
 				return nil
 			}
 			if !stack.IsTracked(cur) {
-				return fmt.Errorf("branch %q is not tracked; run 'st track'", cur)
+				return fmt.Errorf("branch %q is not tracked. Run 'st track' first", cur)
 			}
 			m, err := stack.ReadMeta(cur)
 			if err != nil {
@@ -52,7 +57,14 @@ func newUpCmd() *cobra.Command {
 		Use:     "up [child]",
 		Aliases: []string{"u"},
 		Short:   "Check out a child branch (away from trunk)",
-		Args:    cobra.MaximumNArgs(1),
+		Long: `Check out the current branch's child, one step away from trunk. On trunk, up
+goes to the bottom branch of a stack. When the branch has several children,
+pass the one you want. Without it, up asks you to pick from a numbered list.
+At the top of the stack, up prints a note and stays where it is. up only
+checks out a branch. It never changes one.`,
+		Example: `  st up
+  st up add-api    # pick a child when there are several`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := gitx.RequireRepo(); err != nil {
 				return err

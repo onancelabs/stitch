@@ -16,12 +16,17 @@ func newDescribeCmd() *cobra.Command {
 	var title, bodyFile string
 	cmd := &cobra.Command{
 		Use:   "describe [branch]",
-		Short: "Set the PR title and description for a branch (default: current)",
-		Long: `Save a PR title and/or description for a branch. The next 'st submit' uses
-them when it opens the PR, or applies them to the PR that already exists, once.
-Edits made on the code host after that are left alone.
+		Short: "Save a PR title and description for the next submit to apply",
+		Long: `Save a PR title, a description, or both for a branch, the current branch by
+default. The next 'st submit' uses them when it opens the branch's PR, or
+applies them once to the PR that already exists. After that, Stitch leaves
+the PR's title and description alone, so edits on GitHub stay.
 
---body-file - reads the description from stdin.`,
+--body-file reads the description from a file, or from stdin when you pass -.
+describe only saves the text locally. It never touches the remote.`,
+		Example: `  st describe --title "Add search API"
+  st describe add-api -t "Add search API" -F pr-body.md
+  printf 'Adds the search endpoint.\n' | st describe -F -`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := gitx.RequireRepo(); err != nil {
@@ -57,7 +62,7 @@ Edits made on the code host after that are left alone.
 		},
 	}
 	cmd.Flags().StringVarP(&title, "title", "t", "", "PR title")
-	cmd.Flags().StringVarP(&bodyFile, "body-file", "F", "", "file holding the PR description, or - for stdin")
+	cmd.Flags().StringVarP(&bodyFile, "body-file", "F", "", "file that holds the PR description, or - to read stdin")
 	return cmd
 }
 

@@ -16,53 +16,89 @@ func newSyncCmd() *cobra.Command {
 	var noFetch, all bool
 	cmd := &cobra.Command{
 		Use:   "sync",
-		Short: "Fetch, fast-forward trunk, drop merged branches, and restack the current stack",
-		Long: `Fetch origin, fast-forward trunk and each stack's base branch, delete
-branches whose PRs merged (squash merges included), then restack the current
-stack. Other stacks are left alone unless you pass --all, in which case a
-stack that fails to restack is skipped and reported instead of pausing.
+		Short: "Fetch, update trunk, clean up merged branches and restack",
+		Long: `Bring your stacks up to date after PRs merge or trunk moves. sync runs these
+steps:
+
+  1. Fetch origin, unless you pass --no-fetch.
+  2. Fast-forward trunk and each stack's base branch to origin. A base that
+     only exists on origin is created locally. A base that diverged from
+     origin is left as it is, with a note.
+  3. Ask GitHub for the state of each PR. Delete the local branch of each
+     merged PR, squash merges included, and move its children onto the
+     nearest branch that did not merge. If you are on a merged branch, sync
+     checks out its first surviving child, or trunk when none survives. If
+     another worktree has that branch checked out, sync detaches HEAD at it
+     instead and says so. Without a GitHub token, sync skips this step and
+     does the rest.
+  4. Restack the current stack. A conflict pauses it: resolve the files,
+     'git add' them, and run 'st continue'.
+
+Other stacks are only counted, so sync leaves stacks that other worktrees or
+agents own alone. --all restacks them too, and a stack that fails to restack
+is skipped and reported instead of pausing the sync.
 
 A branch checked out in another worktree is restacked inside that worktree
-when it is clean, and skipped with a note when it is not.`,
+when it is clean, and skipped with a note when it is not. A merged branch that
+can't be deleted, such as one checked out in another worktree, stays tracked
+and the next sync tries again.
+
+sync saves an undo point before step 3, so 'st undo' reverts it. It refuses to
+run with uncommitted changes or while a restack is paused. sync never pushes,
+and never changes a PR or a remote branch.`,
+		Example: `  st sync
+  st sync --all         # restack every stack, not just this one
+  st sync --no-fetch    # use the remote-tracking branches you already have`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := gitx.RequireRepo(); err != nil {
-				return err
-			}
-			if err := ensureNoPausedRestack(); err != nil {
-				return err
-			}
-			clean, err := gitx.IsClean()
-			if err != nil {
-				return err
-			}
-			if !clean {
-				return fmt.Errorf("working tree is dirty; commit or stash changes first")
-			}
-			trunk, err := gitx.TrunkName()
-			if err != nil {
-				return err
-			}
-
-			hasOrigin := gitx.OK("remote", "get-url", "origin")
-			if hasOrigin && !noFetch {
-				if err := fetchOrigin(); err != nil {
-					return err
-				}
-			}
-			if hasOrigin {
-				if err := fastForwardStackBases(trunk); err != nil {
-					return err
-				}
-				cleanupMergedIfAuthed(trunk)
-			}
-
-			return restackAfterSync(all)
+			return syncRepo(noFetch, all)
 		},
 	}
-	cmd.Flags().BoolVar(&noFetch, "no-fetch", false, "skip git fetch")
+	cmd.Flags().BoolVar(&noFetch, "no-fetch", false, "skip the fetch and use the remote-tracking branches you already have")
 	cmd.Flags().BoolVar(&all, "all", false, "restack every tracked stack, not just the current one")
 	return cmd
+}
+
+// syncRepo fetches, fast-forwards the stack bases, cleans up merged branches
+// and restacks. It is the body of 'st sync' and runs after 'st merge'.
+func syncRepo(noFetch, all bool) error {
+	if err := gitx.RequireRepo(); err != nil {
+		return err
+	}
+	if err := ensureNoPausedRestack(); err != nil {
+		return err
+	}
+	clean, err := gitx.IsClean()
+	if err != nil {
+		return err
+	}
+	if !clean {
+		return fmt.Errorf("working tree is dirty. Commit or stash your changes first")
+	}
+	trunk, err := gitx.TrunkName()
+	if err != nil {
+		return err
+	}
+
+	hasOrigin := gitx.OK("remote", "get-url", "origin")
+	if hasOrigin && !noFetch {
+		if err := fetchOrigin(); err != nil {
+			return err
+		}
+	}
+	if hasOrigin {
+		if err := fastForwardStackBases(trunk); err != nil {
+			return err
+		}
+	}
+	if err := stack.SaveUndoPoint("sync"); err != nil {
+		return err
+	}
+	if hasOrigin {
+		cleanupMergedIfAuthed(trunk)
+	}
+
+	return restackAfterSync(all)
 }
 
 // fetchOrigin fetches quietly and summarises pruning in one line, so the
@@ -138,7 +174,7 @@ func fastForwardFromOrigin(branch, cur string) error {
 		return nil
 	}
 	if !gitx.OK("merge-base", "--is-ancestor", branch, remote) {
-		fmt.Printf("Note: %s diverged from %s; leaving it as-is.\n", branch, remote)
+		fmt.Printf("Note: %s diverged from %s, so sync left it as it is.\n", branch, remote)
 		return nil
 	}
 
@@ -170,7 +206,7 @@ func fastForwardFromOrigin(branch, cur string) error {
 func cleanupMergedIfAuthed(trunk string) {
 	token, err := auth.ResolveToken(auth.DefaultHost)
 	if err != nil {
-		fmt.Println("(No GitHub token; skipping merged-PR cleanup. Run 'st auth' to enable.)")
+		fmt.Println("(No GitHub token, so merged-PR cleanup is skipped. Run 'st auth' to enable it.)")
 		return
 	}
 	originURL, err := gitx.Run("remote", "get-url", "origin")
@@ -190,10 +226,7 @@ func cleanupMergedIfAuthed(trunk string) {
 // With all, every other stack is restacked too, and a failing one is skipped
 // and reported. Without it, other stacks are only counted.
 func restackAfterSync(all bool) error {
-	cur, err := gitx.CurrentBranch()
-	if err != nil {
-		return err
-	}
+	cur, _ := gitx.CurrentBranch() // "" after the merged-branch cleanup detached HEAD
 	g, err := stack.BuildGraph()
 	if err != nil {
 		return err
@@ -213,7 +246,9 @@ func restackAfterSync(all bool) error {
 	}
 
 	if len(currentOps) == 0 {
-		_, _ = gitx.Run("checkout", cur)
+		if cur != "" {
+			_, _ = gitx.Run("checkout", cur)
+		}
 		return nil
 	}
 	return stack.ExecuteRestack(&stack.State{Ops: currentOps, Return: cur})
@@ -311,17 +346,34 @@ func cleanupMerged(f forge.Forge, trunk string) error {
 				break
 			}
 		}
-		if err := gitx.RunIO("checkout", "--quiet", next); err != nil {
+		if err := moveOffMergedBranch(next); err != nil {
 			return err
 		}
 	}
 	for _, b := range merged {
-		_ = stack.DeleteMeta(b)
+		// Keep the metadata until the branch is gone, so the next sync retries it.
 		if _, err := gitx.Run("branch", "-D", b); err != nil {
 			fmt.Printf("Note: could not delete local branch %s: %v\n", b, err)
 			continue
 		}
+		_ = stack.DeleteMeta(b)
 		fmt.Printf("Cleaned up merged branch %s (PR #%d).\n", b, prOf[b])
 	}
+	return nil
+}
+
+// moveOffMergedBranch checks out next, or detaches HEAD at it when another
+// worktree has it checked out, so the merged branch can still be deleted.
+func moveOffMergedBranch(next string) error {
+	wt, elsewhere := gitx.WorktreeOf(next)
+	if !elsewhere {
+		_, err := gitx.Run("checkout", "--quiet", next)
+		return err
+	}
+
+	if _, err := gitx.Run("checkout", "--quiet", "--detach", next); err != nil {
+		return err
+	}
+	fmt.Printf("HEAD is detached at %s, because %s is checked out at %s. Check out a branch to keep working.\n", next, next, wt)
 	return nil
 }

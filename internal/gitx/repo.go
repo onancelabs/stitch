@@ -45,7 +45,7 @@ func TrunkName() (string, error) {
 			return c, nil
 		}
 	}
-	return "", fmt.Errorf("could not detect trunk branch; run 'st init --trunk <name>'")
+	return "", fmt.Errorf("could not detect the trunk branch. Run 'st init --trunk <name>'")
 }
 
 // SetTrunk records the trunk branch in git config after validating it exists.

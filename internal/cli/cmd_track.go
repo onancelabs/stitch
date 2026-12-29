@@ -17,17 +17,44 @@ import (
 
 func newTrackCmd() *cobra.Command {
 	var parent string
+	var fromPRs bool
 	cmd := &cobra.Command{
 		Use:   "track",
-		Short: "Start tracking the current branch as part of a stack, or change its parent",
-		Long: `Track the current branch with the given parent (default: trunk).
+		Short: "Track the current branch, or rebuild a stack from its open PRs",
+		Long: `Start tracking the current branch, such as one you made with plain git, so
+Stitch can restack, submit and merge it with the rest of its stack.
 
-On a branch that is already tracked, -p re-parents it: the next restack moves
-its own commits onto the new parent. When the branch already has an open PR,
-its base becomes the parent, and a different -p is refused. A parent that
-only exists on origin is created locally first.`,
+The parent is -p when you give it. Otherwise it is the base of the branch's
+open PR, when a GitHub token lets Stitch look one up, and trunk when not. A
+branch with an open PR also gets its PR number, and track refuses a -p that
+differs from the PR's base. A parent that only exists on origin is created
+locally first.
+
+On a branch that is already tracked, -p re-parents it. The next 'st restack'
+moves only the branch's own commits onto the new parent. track never pushes
+and never changes a PR. Use 'st untrack' to stop tracking a branch.
+
+--from-prs rebuilds the whole stack that contains the current branch from its
+open PRs on GitHub. Use it in a fresh clone or on another machine, where Stitch
+has no stack metadata yet. It fetches origin, follows the current branch's PR
+base down to the first branch without an open PR (usually trunk), and then adds
+every open PR based on a branch in that chain. Each branch gets its PR's base as
+its parent and its PR number. It creates local branches for the ones that only
+exist on origin, and ignores PRs from forks. A branch that is already tracked on
+the same parent keeps its recorded base. --from-prs needs a GitHub token (see
+'st auth') and can't be combined with -p.`,
+		Example: `  # Track a hand-made branch on top of trunk, or on another branch
+  st track
+  st track -p feat/model
+
+  # Pick up a stack on another machine: check out any branch in it, then
+  git checkout feat/api
+  st track --from-prs`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if fromPRs && parent != "" {
+				return fmt.Errorf("--from-prs takes each parent from its PR's base, so it can't be combined with -p")
+			}
 			if err := gitx.RequireRepo(); err != nil {
 				return err
 			}
@@ -41,6 +68,9 @@ only exists on origin is created locally first.`,
 			}
 			if cur == trunk {
 				return fmt.Errorf("cannot track trunk itself")
+			}
+			if fromPRs {
+				return trackFromPRs(cmd.OutOrStdout(), cur, trunk)
 			}
 
 			prNum, prBase := findOpenPR(cur)
@@ -66,8 +96,144 @@ only exists on origin is created locally first.`,
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&parent, "parent", "p", "", "parent branch (default: trunk, or the base of the branch's open PR)")
+	cmd.Flags().StringVarP(&parent, "parent", "p", "", "parent branch (default: the base of the branch's open PR, else trunk)")
+	cmd.Flags().BoolVar(&fromPRs, "from-prs", false, "rebuild the current branch's whole stack from its open PRs on GitHub")
 	return cmd
+}
+
+// trackFromPRs records every branch in cur's stack from the open PRs on the
+// code host, then prints the stack.
+func trackFromPRs(w io.Writer, cur, trunk string) error {
+	f, err := originForge()
+	if err != nil {
+		return err
+	}
+	if err := gitx.RunIO("fetch", "--quiet", "origin"); err != nil {
+		return err
+	}
+	prs, err := f.ListOpenPRs()
+	if err != nil {
+		return err
+	}
+
+	stackPRs, err := openPRStackOf(cur, trunk, prs)
+	if err != nil {
+		return err
+	}
+	if len(stackPRs) == 0 {
+		return fmt.Errorf("%s has no open PR, and no open PR is based on it. Check out a branch that has one, or track this branch with 'st track -p <parent>'", cur)
+	}
+
+	for _, pr := range stackPRs {
+		if err := recordPRBranch(pr); err != nil {
+			return err
+		}
+	}
+
+	g, err := stack.BuildGraph()
+	if err != nil {
+		return err
+	}
+	printStack(w, g, cur, false)
+	return nil
+}
+
+// originForge connects to the code host behind origin.
+func originForge() (forge.Forge, error) {
+	originURL, err := gitx.Run("remote", "get-url", "origin")
+	if err != nil {
+		return nil, fmt.Errorf("no 'origin' remote: %v", err)
+	}
+	token, err := auth.ResolveToken(auth.DefaultHost)
+	if err != nil {
+		return nil, err
+	}
+	return newForge(originURL, token)
+}
+
+// openPRStackOf returns the PRs in cur's stack, parents before children: cur's
+// chain of PR bases down to the first base without a PR, then every PR stacked
+// on a branch in that chain. Trunk is always a base, never a stack member.
+func openPRStackOf(cur, trunk string, prs []forge.OpenPR) ([]forge.OpenPR, error) {
+	byHead := map[string]forge.OpenPR{}
+	byBase := map[string][]forge.OpenPR{}
+	for _, pr := range prs {
+		if _, dup := byHead[pr.Head]; dup || pr.Head == trunk {
+			continue
+		}
+		byHead[pr.Head] = pr
+		byBase[pr.Base] = append(byBase[pr.Base], pr)
+	}
+
+	var stackPRs []forge.OpenPR
+	inStack := map[string]bool{}
+	for b := cur; ; {
+		pr, ok := byHead[b]
+		if !ok {
+			break
+		}
+		if inStack[b] {
+			return nil, fmt.Errorf("the open PRs from %s form a loop of bases at %s. Fix the PR bases on GitHub first", cur, b)
+		}
+		stackPRs = append([]forge.OpenPR{pr}, stackPRs...)
+		inStack[b] = true
+		b = pr.Base
+	}
+
+	queue := []string{cur}
+	for _, pr := range stackPRs {
+		queue = append(queue, pr.Head)
+	}
+	for len(queue) > 0 {
+		b := queue[0]
+		queue = queue[1:]
+		for _, child := range byBase[b] {
+			if inStack[child.Head] {
+				continue
+			}
+			inStack[child.Head] = true
+			stackPRs = append(stackPRs, child)
+			queue = append(queue, child.Head)
+		}
+	}
+	return stackPRs, nil
+}
+
+// recordPRBranch tracks the PR's head on its base, with the PR's number and
+// state, creating either branch from origin when it is missing locally.
+func recordPRBranch(pr forge.OpenPR) error {
+	if err := ensureLocalBranch(pr.Base); err != nil {
+		return err
+	}
+	if err := ensureLocalBranch(pr.Head); err != nil {
+		return err
+	}
+
+	m, err := metaForPRBase(pr.Head, pr.Base)
+	if err != nil {
+		return err
+	}
+	m.PR = pr.Num
+	m.PRState = "open"
+	if pr.Draft {
+		m.PRState = "draft"
+	}
+	return stack.WriteMeta(pr.Head, m)
+}
+
+// metaForPRBase keeps a tracked branch's metadata as it is when its parent
+// already matches the PR's base, so a pending restack still has its old base.
+func metaForPRBase(branch, base string) (*stack.BranchMeta, error) {
+	if stack.IsTracked(branch) {
+		existing, err := stack.ReadMeta(branch)
+		if err != nil {
+			return nil, err
+		}
+		if existing.Parent == base {
+			return existing, nil
+		}
+	}
+	return metaForParent(branch, base)
 }
 
 // findOpenPR looks up the branch's open PR when the code host is reachable.
@@ -123,7 +289,7 @@ func ensureLocalBranch(name string) error {
 		return nil
 	}
 	if !gitx.RemoteBranchExists(name) {
-		return fmt.Errorf("parent branch %q does not exist", name)
+		return fmt.Errorf("branch %q does not exist locally or on origin", name)
 	}
 	if _, err := gitx.Run("branch", name, "origin/"+name); err != nil {
 		return err
@@ -167,19 +333,32 @@ func newUntrackCmd() *cobra.Command {
 	var all, thread, stale, yes bool
 	cmd := &cobra.Command{
 		Use:   "untrack [branch]",
-		Short: "Stop tracking a branch, the current thread (--thread), stale branches (--stale), or all (--all)",
-		Long: "Removes Stitch's metadata for one branch (re-parenting its children), " +
-			"the whole current thread (--thread), every branch whose PR was closed or merged " +
-			"or whose pushed branch is gone from origin (--stale), or every tracked branch (--all). " +
-			"Your git branches and commits are never touched; re-run 'st track' or " +
-			"'st init --from-graphite' to start tracking again.",
+		Short: "Stop tracking branches (the git branches stay)",
+		Long: `Stop tracking branches. Only Stitch's metadata goes: your git branches and
+commits stay as they are.
+
+With no flag, untrack removes the named branch, or the current branch, and
+moves its children onto its parent. --thread untracks the whole current stack
+(Stitch calls a stack a thread). --all untracks every tracked branch.
+
+--stale fetches origin and lists the branches whose PR closed or merged, or
+whose pushed branch is gone from origin, then asks before it untracks them.
+-y skips the question. Checking PR states needs a GitHub token. Without one,
+--stale only finds branches that are gone from origin.
+
+untrack saves no undo point and never touches the remote. To track branches
+again, run 'st track', 'st track --from-prs' or 'st init --from-graphite'.
+Use 'st delete' to remove the git branch as well.`,
+		Example: `  st untrack old-spike
+  st untrack --thread
+  st untrack --stale -y`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := gitx.RequireRepo(); err != nil {
 				return err
 			}
 			if (all || thread || stale) && len(args) > 0 {
-				return fmt.Errorf("--all/--thread/--stale take no branch argument")
+				return fmt.Errorf("--all, --thread and --stale take no branch argument")
 			}
 			if stale {
 				return untrackStale(cmd.InOrStdin(), yes)
@@ -209,9 +388,9 @@ func newUntrackCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "untrack every tracked branch")
-	cmd.Flags().BoolVar(&thread, "thread", false, "untrack the whole current thread (this stack)")
+	cmd.Flags().BoolVar(&thread, "thread", false, "untrack the whole current stack")
 	cmd.Flags().BoolVar(&stale, "stale", false, "untrack branches whose PR was closed or merged, or whose remote branch is gone")
-	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "with --stale, don't ask for confirmation")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "with --stale, untrack without asking")
 	return cmd
 }
 
@@ -244,7 +423,7 @@ func untrackOne(g *stack.Graph, target string) error {
 
 	fmt.Printf("Untracked %s.\n", target)
 	if len(kids) > 0 {
-		fmt.Printf("Re-parented %d child branch(es) to %s; run 'st restack' to realign.\n", len(kids), newParent)
+		fmt.Printf("Re-parented %d child branch(es) to %s. Run 'st restack' to realign them.\n", len(kids), newParent)
 	}
 	return nil
 }

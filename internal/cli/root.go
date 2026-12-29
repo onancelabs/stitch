@@ -11,17 +11,49 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/onancelabs/stitch/internal/gitx"
+	"github.com/onancelabs/stitch/internal/stack"
 )
 
 // NewRootCmd builds the full command tree. It is also used by tests so each run
 // starts from a clean set of flag values.
 func NewRootCmd(version string) *cobra.Command {
 	root := &cobra.Command{
-		Use:           "st",
-		Short:         "Stitch — stacked branches on top of git",
+		Use:   "st",
+		Short: "Stitch — stacked branches on top of git",
+		Long: `Stitch keeps a stack of dependent branches in line on top of plain git. Each
+branch records its parent and the parent commit it was built on, so Stitch can
+rebase every branch above one that changed. All state lives in the
+repository's own .git directory.
+
+The core flow:
+
+  st init                        configure trunk, once per repository
+  st create <branch> -am "msg"   stack a new branch on the current one
+  st submit                      push the stack and open one PR per branch
+  st sync                        after merges, drop merged branches and restack
+
+'st log' shows the stack, 'st up' and 'st down' move along it, and 'st modify'
+amends a branch and restacks the branches above it. 'st restack', 'st modify',
+'st sync' and 'st delete' save an undo point first, so 'st undo' reverts the
+last one. Any command st does not know is passed to git: 'st status' runs
+'git status'.
+
+Run 'st <command> --help' for the details and examples of each command. The
+README at https://github.com/onancelabs/stitch covers every feature, with a
+section for agents and scripts.`,
 		Version:       version,
 		SilenceUsage:  true, // don't dump usage text on ordinary errors
 		SilenceErrors: true, // Run prints errors itself, with a "st:" prefix
+		// Cobra runs this only after a command succeeds. The tips it records let
+		// 'st undo' spot commits made after the operation it reverts.
+		PersistentPostRunE: func(cmd *cobra.Command, args []string) error {
+			if gitx.RequireRepo() != nil {
+				return nil
+			}
+			return stack.RecordUndoAfterTips()
+		},
 	}
 	root.AddCommand(
 		newInitCmd(),
@@ -30,6 +62,8 @@ func NewRootCmd(version string) *cobra.Command {
 		newRestackCmd(),
 		newContinueCmd(),
 		newAbortCmd(),
+		newUndoCmd(),
+		newDeleteCmd(),
 		newUpCmd(),
 		newDownCmd(),
 		newTrackCmd(),
@@ -37,6 +71,7 @@ func NewRootCmd(version string) *cobra.Command {
 		newLogCmd(),
 		newSyncCmd(),
 		newSubmitCmd(),
+		newMergeCmd(),
 		newDescribeCmd(),
 		newSplitCmd(),
 		newAuthCmd(),

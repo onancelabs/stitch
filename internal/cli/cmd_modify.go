@@ -15,8 +15,26 @@ func newModifyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "modify",
 		Aliases: []string{"m"},
-		Short:   "Amend the current branch's commit, then restack its children",
-		Args:    cobra.NoArgs,
+		Short:   "Amend the current branch, then restack the branches above it",
+		Long: `Amend the current branch's last commit with the staged changes, then rebase
+every branch above it onto the result. Use it whenever you change a branch in
+the middle of a stack. A bare 'git commit --amend' leaves the branches above
+on the old commit until you run 'st restack'.
+
+-a stages every change first. -m replaces the commit message, and without it
+the message stays as it is. -c makes a new commit instead of amending. A
+branch with no commit of its own yet needs -c, because amending would rewrite
+its parent's commit.
+
+modify saves an undo point once its checks pass, so 'st undo' reverts it. It
+refuses to run on trunk or while a restack is paused, and -c refuses when
+nothing is staged. A refused modify keeps the previous undo point. If the restack hits a conflict, it
+pauses: resolve the files, 'git add' them, and run 'st continue'. modify never
+touches the remote. Run 'st submit' to push the result.`,
+		Example: `  st modify -a                    # fold every change into this branch's commit
+  st modify -am "Fix the model"   # the same, and reword the commit
+  st modify -c -am "Add tests"    # add a new commit instead of amending`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := gitx.RequireRepo(); err != nil {
 				return err
@@ -51,7 +69,7 @@ func newModifyCmd() *cobra.Command {
 					return err
 				}
 				if headSha == parentTip {
-					return fmt.Errorf("%s has no commit of its own to amend; use 'st modify -c' to add one", cur)
+					return fmt.Errorf("%s has no commit of its own to amend. Use 'st modify -c' to add one", cur)
 				}
 			}
 			if all {
@@ -59,10 +77,13 @@ func newModifyCmd() *cobra.Command {
 					return err
 				}
 			}
+			if newCommit && !gitx.HasStaged() {
+				return fmt.Errorf("no staged changes to commit")
+			}
+			if err := stack.SaveUndoPoint("modify"); err != nil {
+				return err
+			}
 			if newCommit {
-				if !gitx.HasStaged() {
-					return fmt.Errorf("no staged changes to commit")
-				}
 				cargs := []string{"commit"}
 				if msg != "" {
 					cargs = append(cargs, "-m", msg)
@@ -95,7 +116,7 @@ func newModifyCmd() *cobra.Command {
 				return err
 			}
 			if !clean {
-				return fmt.Errorf("commit left the tree dirty; resolve before children can be restacked")
+				return fmt.Errorf("the commit left the working tree dirty. Commit or stash the rest, then run 'st restack'")
 			}
 			targets := map[string]bool{}
 			for _, b := range desc {
@@ -104,8 +125,8 @@ func newModifyCmd() *cobra.Command {
 			return stack.ExecuteRestack(stack.BuildPlan(g, targets, cur))
 		},
 	}
-	cmd.Flags().StringVarP(&msg, "message", "m", "", "set/replace the commit message")
-	cmd.Flags().BoolVarP(&all, "all", "a", false, "stage all changes first")
-	cmd.Flags().BoolVarP(&newCommit, "commit", "c", false, "create a new commit instead of amending")
+	cmd.Flags().StringVarP(&msg, "message", "m", "", "replace the commit message (default: keep it)")
+	cmd.Flags().BoolVarP(&all, "all", "a", false, "stage every change first")
+	cmd.Flags().BoolVarP(&newCommit, "commit", "c", false, "make a new commit instead of amending the last one")
 	return cmd
 }

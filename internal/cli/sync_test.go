@@ -3,6 +3,7 @@ package cli
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -52,6 +53,29 @@ func TestSyncCleansUpMergedBranch(t *testing.T) {
 	}
 	if g.NeedsRestack("b2") {
 		t.Error("b2 should be fully restacked after sync")
+	}
+}
+
+func TestSyncKeepsTrackingAMergedBranchItCannotDelete(t *testing.T) {
+	fk := withFakeGitHub(t)
+	writeFile(t, "f1.txt", "1\n")
+	runSt(t, "create", "-a", "-m", "c1", "b1")
+	writeFile(t, "f2.txt", "2\n")
+	runSt(t, "create", "-a", "-m", "c2", "b2")
+	runSt(t, "submit", "--no-open")
+	fk.states[101] = "merged"
+	mustGit(t, "worktree", "add", "-q", filepath.Join(t.TempDir(), "wt"), "b1")
+
+	out := captureStdout(t, func() { runSt(t, "sync", "--no-fetch") })
+
+	if !strings.Contains(out, "Note: could not delete local branch b1") {
+		t.Errorf("sync should say it could not delete b1, got:\n%s", out)
+	}
+	if !gitx.BranchExists("b1") || !stack.IsTracked("b1") {
+		t.Error("b1 should stay tracked while its branch survives, so the next sync retries it")
+	}
+	if m, _ := stack.ReadMeta("b2"); m == nil || m.Parent != "main" {
+		t.Errorf("b2 should still be re-parented onto main, got %+v", m)
 	}
 }
 

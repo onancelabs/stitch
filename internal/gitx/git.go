@@ -63,7 +63,7 @@ func OK(args ...string) bool {
 func CurrentBranch() (string, error) {
 	b, err := Run("symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil || b == "" {
-		return "", fmt.Errorf("HEAD is detached; check out a branch first")
+		return "", fmt.Errorf("HEAD is detached. Check out a branch first")
 	}
 	return b, nil
 }
@@ -192,19 +192,55 @@ func IsCleanIn(dir string) bool {
 	if err != nil || out != "" {
 		return false
 	}
-	for _, marker := range []string{"rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"} {
-		p, err := RunIn(dir, "rev-parse", "--git-path", marker)
-		if err != nil {
-			return false
-		}
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(dir, p)
-		}
+	markers, err := GitPathsIn(dir, "rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")
+	if err != nil {
+		return false
+	}
+	for _, p := range markers {
 		if _, err := os.Stat(p); err == nil {
 			return false
 		}
 	}
 	return true
+}
+
+// Worktrees returns the path of every worktree of the repository, this one
+// included.
+func Worktrees() ([]string, error) {
+	out, err := Run("worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+
+	var paths []string
+	for _, line := range strings.Split(out, "\n") {
+		if p, found := strings.CutPrefix(line, "worktree "); found {
+			paths = append(paths, p)
+		}
+	}
+	return paths, nil
+}
+
+// GitPathsIn resolves each rel inside the git dir of the worktree at dir, as
+// absolute paths in the same order. Per-worktree files such as rebase state
+// resolve to that worktree's own git dir.
+func GitPathsIn(dir string, rels ...string) ([]string, error) {
+	args := []string{"rev-parse"}
+	for _, rel := range rels {
+		args = append(args, "--git-path", rel)
+	}
+	out, err := RunIn(dir, args...)
+	if err != nil {
+		return nil, err
+	}
+
+	paths := strings.Split(out, "\n")
+	for i, p := range paths {
+		if !filepath.IsAbs(p) {
+			paths[i] = filepath.Join(dir, p)
+		}
+	}
+	return paths, nil
 }
 
 // RemoteBranchExists reports whether origin/<branch> is known locally.

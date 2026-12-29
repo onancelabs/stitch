@@ -53,6 +53,10 @@ func LoadState() (*State, error) {
 	if err != nil {
 		return nil, err
 	}
+	return loadStateFrom(p)
+}
+
+func loadStateFrom(p string) (*State, error) {
 	b, err := os.ReadFile(p)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -85,6 +89,38 @@ func RebaseInProgress() bool {
 			if fi, err := os.Stat(p); err == nil && fi.IsDir() {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// PausedRestackWorktree returns a worktree, the current one included, with a
+// rebase or a Stitch restack paused in it. Each worktree keeps both in its own git dir.
+func PausedRestackWorktree() (string, bool) {
+	worktrees, err := gitx.Worktrees()
+	if err != nil {
+		return "", false
+	}
+	for _, wt := range worktrees {
+		if restackPausedIn(wt) {
+			return wt, true
+		}
+	}
+	return "", false
+}
+
+func restackPausedIn(wt string) bool {
+	paths, err := gitx.GitPathsIn(wt, "stitch/restack.json", "rebase-merge", "rebase-apply")
+	if err != nil {
+		return false
+	}
+
+	if s, err := loadStateFrom(paths[0]); err == nil && s != nil && len(s.Ops) > 0 {
+		return true
+	}
+	for _, rebaseDir := range paths[1:] {
+		if fi, err := os.Stat(rebaseDir); err == nil && fi.IsDir() {
+			return true
 		}
 	}
 	return false
@@ -218,7 +254,7 @@ func ContinueRestack() error {
 	if RebaseInProgress() {
 		if err := gitx.RunIO("rebase", "--continue"); err != nil {
 			if RebaseInProgress() {
-				return fmt.Errorf("still conflicted; resolve, 'git add', then run 'st continue'")
+				return fmt.Errorf("still conflicted. Resolve the files, 'git add' them, then run 'st continue'")
 			}
 			return err
 		}

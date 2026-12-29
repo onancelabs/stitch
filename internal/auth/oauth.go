@@ -72,7 +72,7 @@ func DeviceFlow(clientID string, openBrowser func(string) error, in io.Reader, o
 	fmt.Fprintf(out, "Press Enter to open %s in your browser...", dc.VerificationURI)
 	_, _ = bufio.NewReader(in).ReadString('\n') // best effort; EOF is fine
 	if err := openBrowser(dc.VerificationURI); err != nil {
-		fmt.Fprintf(out, "\n(could not open a browser; visit %s manually)\n", dc.VerificationURI)
+		fmt.Fprintf(out, "\n(Could not open a browser. Visit %s yourself.)\n", dc.VerificationURI)
 	}
 	fmt.Fprint(out, "Waiting for authorization...")
 
@@ -99,12 +99,12 @@ func DeviceFlow(clientID string, openBrowser func(string) error, in io.Reader, o
 		case "slow_down":
 			interval += 5 * time.Second
 		case "expired_token":
-			return "", fmt.Errorf("the one-time code expired before authorization; run 'st auth' again")
+			return "", fmt.Errorf("the one-time code expired before you confirmed it. Run 'st auth' again")
 		case "access_denied":
 			return "", fmt.Errorf("authorization was denied")
 		default:
 			return "", fmt.Errorf("github: %s (%s)", tr.Error, tr.ErrorDesc)
 		}
 	}
-	return "", fmt.Errorf("timed out waiting for authorization; run 'st auth' again")
+	return "", fmt.Errorf("timed out waiting for you to confirm the code. Run 'st auth' again")
 }

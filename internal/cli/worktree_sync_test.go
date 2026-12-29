@@ -297,3 +297,26 @@ func dirExists(p string) bool {
 	fi, err := os.Stat(p)
 	return err == nil && fi.IsDir()
 }
+
+func TestMergeFromLinkedWorktreeDetachesWhenTrunkIsCheckedOut(t *testing.T) {
+	fk := withFakeGitHub(t)
+	writeFile(t, "f1.txt", "1\n")
+	runSt(t, "create", "-a", "-m", "c1", "b1")
+	runSt(t, "submit", "--no-open")
+	mustGit(t, "checkout", "-q", "main")
+	wt := filepath.Join(t.TempDir(), "wt")
+	mustGit(t, "worktree", "add", "-q", wt, "b1")
+	chdir(t, wt)
+
+	out := captureStdout(t, func() { runSt(t, "merge") })
+
+	if len(fk.merges) != 1 {
+		t.Fatalf("the PR should merge, got %v", fk.merges)
+	}
+	if gitx.BranchExists("b1") || stack.IsTracked("b1") {
+		t.Errorf("the merged b1 should be cleaned up, got:\n%s", out)
+	}
+	if !strings.Contains(out, "HEAD is detached at main") {
+		t.Errorf("sync should say HEAD is detached, got:\n%s", out)
+	}
+}

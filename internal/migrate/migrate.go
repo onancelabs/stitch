@@ -91,14 +91,14 @@ func readGraphiteStack() ([]graphiteRow, error) {
 	// Dependency-free fallback: Graphite mirrors the same parent metadata into
 	// JSON snapshots under .git/.gt/snapshots, so sqlite3 isn't strictly needed.
 	if rows, err := readGraphiteSnapshot(); err == nil && len(rows) > 0 {
-		fmt.Println("(Reading Graphite metadata from its JSON snapshot; run 'st log' afterward to confirm.)")
+		fmt.Println("(Reading Graphite metadata from its JSON snapshot. Run 'st log' afterward to check the result.)")
 		return rows, nil
 	}
 	if refs, _ := gitx.Run("for-each-ref", "--format=%(refname)", "refs/branch-metadata/"); refs != "" {
 		return readGraphiteRefs()
 	}
 	if dbExists {
-		return nil, fmt.Errorf("Graphite's metadata is in a SQLite database (.git/.graphite_metadata.db) with no readable JSON snapshot; install the 'sqlite3' CLI to import it (%s)", sqliteInstallHint())
+		return nil, fmt.Errorf("Graphite's metadata is in a SQLite database (.git/.graphite_metadata.db) with no readable JSON snapshot. Install the 'sqlite3' CLI to import it (%s)", sqliteInstallHint())
 	}
 	return nil, fmt.Errorf("no Graphite metadata found (looked for .git/.graphite_metadata.db, .git/.gt/snapshots, and refs/branch-metadata/)")
 }
@@ -107,7 +107,7 @@ func readGraphiteStack() ([]graphiteRow, error) {
 func sqliteInstallHint() string {
 	switch runtime.GOOS {
 	case "darwin":
-		return "macOS ships sqlite3; if missing, run 'brew install sqlite'"
+		return "macOS ships sqlite3, and if it is missing, run 'brew install sqlite'"
 	case "windows":
 		return "install from https://sqlite.org/download.html or 'winget install SQLite.SQLite'"
 	default:
@@ -182,7 +182,7 @@ func parseGraphiteSnapshot(data []byte) []graphiteRow {
 // read-only so Graphite's database is never modified.
 func readGraphiteSQLite(dbPath string) ([]graphiteRow, error) {
 	if _, err := exec.LookPath("sqlite3"); err != nil {
-		return nil, fmt.Errorf("'sqlite3' is required to read Graphite's metadata; install it (macOS ships it; Debian/Ubuntu: apt-get install sqlite3)")
+		return nil, fmt.Errorf("'sqlite3' is required to read Graphite's metadata. Install it (macOS ships it, and on Debian or Ubuntu run 'apt-get install sqlite3')")
 	}
 	const us = "\x1f" // unit separator: cannot appear in branch names or SHAs
 	out, err := exec.Command("sqlite3", "-readonly", "-separator", us, dbPath,

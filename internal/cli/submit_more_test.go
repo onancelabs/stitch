@@ -50,6 +50,56 @@ func TestSubmitRefusesToRewindRemoteCommitsItNeverSaw(t *testing.T) {
 	}
 }
 
+func TestSubmitPushIsAllOrNothing(t *testing.T) {
+	withFakeGitHub(t)
+	writeFile(t, "f1.txt", "1\n")
+	runSt(t, "create", "-a", "-m", "c1", "b1")
+	writeFile(t, "f2.txt", "2\n")
+	runSt(t, "create", "-a", "-m", "c2", "b2")
+	runSt(t, "submit", "--no-open")
+
+	mustGit(t, "checkout", "-q", "-b", "other", "b2")
+	writeFile(t, "theirs.txt", "theirs\n")
+	mustGit(t, "add", "-A")
+	mustGit(t, "commit", "-qm", "their commit")
+	mustGit(t, "push", "-q", "origin", "other:b2")
+
+	mustGit(t, "checkout", "-q", "b1")
+	writeFile(t, "f1b.txt", "more\n")
+	mustGit(t, "add", "-A")
+	mustGit(t, "commit", "-qm", "c1 follow-up")
+	runSt(t, "restack")
+	before := remoteHeads(t)
+
+	if err := execStitch("submit", "--no-open"); err == nil {
+		t.Fatal("submit should fail when b2's remote has a commit the local b2 lacks")
+	}
+	if after := remoteHeads(t); after != before {
+		t.Errorf("no branch on origin should move when one is rejected\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func remoteHeads(t *testing.T) string {
+	t.Helper()
+	return mustGit(t, "ls-remote", "--heads", "origin")
+}
+
+func TestTokenAuthEnvKeepsExistingGitConfigEnv(t *testing.T) {
+	t.Setenv("GIT_CONFIG_COUNT", "2")
+	env := tokenAuthEnv("tok")
+	if env[0] != "GIT_CONFIG_COUNT=3" || !strings.HasPrefix(env[1], "GIT_CONFIG_KEY_2=http.https://github.com/.extraheader") || !strings.HasPrefix(env[2], "GIT_CONFIG_VALUE_2=AUTHORIZATION: basic ") {
+		t.Errorf("the token entry should go at index 2, got %v", env)
+	}
+
+	for _, count := range []string{"", "nonsense", "-1"} {
+		t.Setenv("GIT_CONFIG_COUNT", count)
+		env := tokenAuthEnv("tok")
+		if env[0] != "GIT_CONFIG_COUNT=1" || !strings.HasPrefix(env[1], "GIT_CONFIG_KEY_0=") || !strings.HasPrefix(env[2], "GIT_CONFIG_VALUE_0=") {
+			t.Errorf("GIT_CONFIG_COUNT=%q should start the token entry at index 0, got %v", count, env)
+		}
+	}
+}
+
 func TestSubmitWontRetargetAPRItDidNotOpen(t *testing.T) {
 	fk := withFakeGitHub(t)
 	writeFile(t, "f1.txt", "1\n")

@@ -102,6 +102,31 @@ func (c *Client) FindOpenPR(branch string) (int, string, error) {
 	return pr.GetNumber(), pr.GetBase().GetRef(), nil
 }
 
+// ListOpenPRs returns every open PR whose head is in this repository, across
+// all result pages. Matching by repository ID keeps renamed repos working.
+func (c *Client) ListOpenPRs() ([]OpenPR, error) {
+	opts := &github.PullRequestListOptions{State: "open", ListOptions: github.ListOptions{PerPage: 100}}
+	var out []OpenPR
+	for {
+		page, resp, err := c.gh.PullRequests.List(context.Background(), c.Owner, c.Repo, opts)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, pr := range page {
+			if pr.GetHead().GetRepo().GetID() != pr.GetBase().GetRepo().GetID() {
+				continue
+			}
+			out = append(out, OpenPR{Num: pr.GetNumber(), Head: pr.GetHead().GetRef(), Base: pr.GetBase().GetRef(), Draft: pr.GetDraft()})
+		}
+
+		if resp.NextPage == 0 {
+			return out, nil
+		}
+		opts.Page = resp.NextPage
+	}
+}
+
 // UpsertStackComment creates or edits the stitch-managed stack comment.
 func (c *Client) UpsertStackComment(num int, knownID int64, body string) (int64, error) {
 	ctx := context.Background()
@@ -155,6 +180,13 @@ func (c *Client) PRState(num int) (string, error) {
 		return "", err
 	}
 	return prStateOf(p), nil
+}
+
+// MergePR merges the PR, leaving the commit message to GitHub's default.
+func (c *Client) MergePR(num int, method, headSHA string) error {
+	opts := &github.PullRequestOptions{MergeMethod: method, SHA: headSHA}
+	_, _, err := c.gh.PullRequests.Merge(context.Background(), c.Owner, c.Repo, num, "", opts)
+	return err
 }
 
 // prStateOf collapses GitHub's merged/state/draft fields into one word.

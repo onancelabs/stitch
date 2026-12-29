@@ -3,8 +3,10 @@ package cli
 import (
 	"encoding/base64"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -28,16 +30,33 @@ func newSubmitCmd() *cobra.Command {
 		Aliases: []string{"s"},
 		Short:   "Push the current stack and open/update a PR per branch",
 		Long: `Push every branch of the current stack and open or update one PR per
-branch, based on its parent.
+branch. Each PR's base is the branch's parent, so it shows only that branch's
+changes. Run it from any branch in the stack, and again after every change.
 
-New PRs are drafts unless you pass --ready or set 'git config stitch.submitReady
-true'. Titles come from each branch's first commit, formatted by the
-stitch.prTitle template when it is set (e.g. "[{type}] {subject}"), unless
-'st describe' or --title gave one.
+The push is a single atomic 'git push --force-with-lease --force-if-includes',
+so either every branch moves on origin or none does. It never overwrites a
+remote commit your clone hasn't seen. If your git credentials are refused over
+HTTPS, submit retries the push with st's own token (see 'st auth').
 
-Submit refuses to run when a PR lower in the stack has already merged (run
-'st sync' first), and never moves a PR it did not open onto a different base
-unless you pass --retarget.`,
+New PRs are drafts unless you pass --ready or set 'git config
+stitch.submitReady true'. --ready and --draft apply only to new PRs. A new
+PR's title and description come from the branch's first commit, with the
+title formatted by the stitch.prTitle template when it is set, for example
+"[{type}] {subject}". A title or description saved with 'st describe' wins,
+and --title wins for the current branch. Later edits on GitHub stay.
+
+Each PR also gets one comment that Stitch keeps up to date: a map of the
+stack's PRs with the current one marked. When it finishes, submit opens the
+top PR in your browser, unless you pass --no-open.
+
+submit needs a GitHub token ('st auth'). It refuses to run when a branch
+needs a restack (run 'st restack'), or when a PR lower in the stack has
+already merged (run 'st sync'). It never moves a PR it did not open onto a
+different base unless you pass --retarget.`,
+		Example: `  st submit                      # draft PRs, top PR opens in the browser
+  st submit -r --no-open         # open PRs for review, no browser
+  st submit --title "Add search API"
+  st submit --retarget           # move adopted PRs onto the stack's bases`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("ready") && cmd.Flags().Changed("draft") {
@@ -51,9 +70,9 @@ unless you pass --retarget.`,
 	}
 	cmd.Flags().BoolVarP(&opts.ready, "ready", "r", false, "open new PRs for review instead of as drafts")
 	cmd.Flags().BoolVar(&opts.draft, "draft", false, "open new PRs as drafts, overriding stitch.submitReady")
-	cmd.Flags().BoolVar(&opts.noOpen, "no-open", false, "don't open the top PR in a browser")
-	cmd.Flags().BoolVar(&opts.retarget, "retarget", false, "move existing PRs onto the base the stack gives them, even ones stitch didn't open")
-	cmd.Flags().StringVarP(&opts.title, "title", "t", "", "title for the current branch's PR (created or retitled)")
+	cmd.Flags().BoolVar(&opts.noOpen, "no-open", false, "don't open the top PR in the browser")
+	cmd.Flags().BoolVar(&opts.retarget, "retarget", false, "move existing PRs onto the stack's base for them, even PRs Stitch didn't open")
+	cmd.Flags().StringVarP(&opts.title, "title", "t", "", "title for the current branch's PR, new or existing")
 	return cmd
 }
 
@@ -82,7 +101,7 @@ func submitStack(opts submitOptions) error {
 	}
 	for _, b := range order {
 		if g.NeedsRestack(b) {
-			return fmt.Errorf("%s needs restacking; run 'st restack' first", b)
+			return fmt.Errorf("%s needs restacking. Run 'st restack' first", b)
 		}
 	}
 
@@ -107,10 +126,8 @@ func submitStack(opts submitOptions) error {
 			return err
 		}
 	}
-	for _, b := range order {
-		if err := pushBranch(b, originURL, token); err != nil {
-			return err
-		}
+	if err := pushStack(order, originURL, token); err != nil {
+		return err
 	}
 	prs, err := ensurePRs(f, g, order, cur, trunk, opts)
 	if err != nil {
@@ -148,7 +165,7 @@ func currentStackOrder(cur string) (*stack.Graph, []string, error) {
 		}
 	}
 	if len(order) == 0 {
-		return nil, nil, fmt.Errorf("no tracked branches in the current stack; use 'st create' or 'st track'")
+		return nil, nil, fmt.Errorf("no tracked branches in the current stack. Use 'st create' or 'st track'")
 	}
 	return g, order, nil
 }
@@ -194,33 +211,42 @@ func refuseToMoveAdoptedPRs(f forge.Forge, g *stack.Graph, order []string) error
 	return nil
 }
 
-// pushBranch force-pushes a branch, refusing to overwrite remote commits this
-// clone never had. If the ambient git credentials can't reach the repository,
-// it retries over HTTPS with st's own token.
-func pushBranch(b, originURL, token string) error {
-	if gitx.RemoteBranchExists(b) && !gitx.OK("merge-base", "--is-ancestor", "origin/"+b, b) {
-		fmt.Printf("Pushing %s (restacked since its last push, so force-pushing)...\n", b)
-	} else {
-		fmt.Printf("Pushing %s...\n", b)
+// pushStack force-pushes every branch atomically, never over remote commits this clone lacks.
+// When the ambient git credentials are refused over HTTPS, it retries with st's own token.
+func pushStack(order []string, originURL, token string) error {
+	args := []string{"push", "--atomic", "--force-with-lease", "--force-if-includes", "origin"}
+	for _, b := range order {
+		announcePush(b)
+		args = append(args, b+":"+b)
 	}
+	names := strings.Join(order, ", ")
 
-	args := []string{"push", "--force-with-lease", "--force-if-includes", "origin", b + ":" + b}
 	stderr, err := gitx.RunIOCapture(nil, args...)
 	if err == nil {
 		return nil
 	}
 	if !looksLikeAuthFailure(stderr) {
-		return fmt.Errorf("push %s failed: %v", b, err)
+		return fmt.Errorf("push of %s failed and no branch on origin moved: %v", names, err)
 	}
 	if !strings.HasPrefix(originURL, "https://") {
-		return fmt.Errorf("push %s failed: your git credentials can't reach this repository over SSH. Check which account your SSH key belongs to", b)
+		return fmt.Errorf("push of %s failed: your git credentials can't reach this repository over SSH. Check which account your SSH key belongs to", names)
 	}
 
 	fmt.Println("Your git credentials were refused, so retrying with st's GitHub token...")
 	if _, err := gitx.RunIOCapture(tokenAuthEnv(token), args...); err != nil {
-		return fmt.Errorf("push %s failed with both your git credentials and st's token. Check that the token can push here ('st auth')", b)
+		return fmt.Errorf("push of %s failed with both your git credentials and st's token. Check that the token can push here ('st auth')", names)
 	}
 	return nil
+}
+
+// announcePush says which branch is going out, and whether a restack since its
+// last push makes this a force-push.
+func announcePush(b string) {
+	if gitx.RemoteBranchExists(b) && !gitx.OK("merge-base", "--is-ancestor", "origin/"+b, b) {
+		fmt.Printf("Pushing %s (restacked since its last push, so force-pushing)...\n", b)
+		return
+	}
+	fmt.Printf("Pushing %s...\n", b)
 }
 
 func looksLikeAuthFailure(stderr string) bool {
@@ -232,14 +258,18 @@ func looksLikeAuthFailure(stderr string) bool {
 	return false
 }
 
-// tokenAuthEnv makes git send the token as an HTTP header. It travels in the
-// environment so it never shows up in the process list.
+// tokenAuthEnv makes git send the token as an HTTP header, via the environment so it never shows up
+// in the process list. It goes after any GIT_CONFIG_KEY_n/VALUE_n already set, so those still apply.
 func tokenAuthEnv(token string) []string {
 	cred := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	n, err := strconv.Atoi(os.Getenv("GIT_CONFIG_COUNT"))
+	if err != nil || n < 0 {
+		n = 0
+	}
 	return []string{
-		"GIT_CONFIG_COUNT=1",
-		"GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
-		"GIT_CONFIG_VALUE_0=AUTHORIZATION: basic " + cred,
+		fmt.Sprintf("GIT_CONFIG_COUNT=%d", n+1),
+		fmt.Sprintf("GIT_CONFIG_KEY_%d=http.https://github.com/.extraheader", n),
+		fmt.Sprintf("GIT_CONFIG_VALUE_%d=AUTHORIZATION: basic %s", n, cred),
 	}
 }
 

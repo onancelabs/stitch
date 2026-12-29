@@ -27,7 +27,7 @@ func ResolveToken(host string) (string, error) {
 			return v, nil
 		}
 	}
-	return "", fmt.Errorf("no GitHub token found; run 'st auth' or set GITHUB_TOKEN")
+	return "", fmt.Errorf("no GitHub token found. Run 'st auth' or set GITHUB_TOKEN")
 }
 
 // Store saves a token for host in the OS keychain.

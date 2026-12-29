@@ -17,13 +17,24 @@ func newAuthCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "auth",
 		Short: "Sign in to GitHub (OAuth device flow) or store a token",
-		Long: "Authorizes stitch with GitHub for 'st submit' and 'st sync'. By default " +
-			"this runs GitHub's device flow: you get a one-time code, confirm it in " +
-			"your browser, and the resulting token is stored in your OS keychain.\n\n" +
-			"To use a personal access token instead, pass --token (the token needs " +
-			"Pull requests: read/write and Contents: read/write, or the classic " +
-			"'repo' scope). GITHUB_TOKEN / GH_TOKEN environment variables are also " +
-			"honored at use time without storing anything.",
+		Long: `Sign in to GitHub. Stitch needs a token for 'st submit', 'st merge',
+'st track --from-prs', 'st log --remote', and the merged-PR checks in
+'st sync' and 'st untrack --stale'.
+
+By default, auth runs GitHub's device flow: it prints a one-time code, opens
+your browser when you press Enter, and stores the token in your OS keychain
+once you confirm the code there. The device flow needs an OAuth App client
+id, built into release binaries or set in STITCH_GITHUB_CLIENT_ID.
+
+--token stores a personal access token instead. It needs Pull requests:
+read/write and Contents: read/write, or the classic repo scope. Agents and CI
+can skip auth and set GITHUB_TOKEN or GH_TOKEN. Stitch uses the keychain
+token first, then GITHUB_TOKEN, then GH_TOKEN. It never prints a token or
+writes one to the repository.`,
+		Example: `  st auth                     # device flow in the browser
+  st auth --token ghp_xxxx    # store a personal access token
+  st auth --status
+  st auth --logout`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if logout {
